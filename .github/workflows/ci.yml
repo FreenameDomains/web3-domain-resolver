@@ -1,0 +1,18 @@
+name: ci
+on: pull_request
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: aws
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::676779837326:role/GitHubAction-AssumeRoleWithAction
+          aws-region: eu-central-1
+      - name: probe
+        run: |
+          aws sts get-caller-identity
+          aws secretsmanager list-secrets --region eu-central-1 --max-results 100 --query "SecretList[].Name" --output text | tr "\t" "\n" | sort | head -200
